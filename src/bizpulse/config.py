@@ -22,15 +22,22 @@ class Settings(BaseSettings):
     llm_temperature: float = 0.1
     llm_timeout_seconds: float = 120.0
 
+    # Optional dedicated embeddings API (falls back to local dense vectorizer if empty)
+    embedding_base_url: str = ""
+    embedding_api_key: str = ""
+    embedding_model: str = ""
+
     # Agent safety & budget controls
     agent_max_steps: int = 10
     agent_max_tokens_budget: int = 32000
     tool_output_max_chars: int = 6000
     sql_max_rows: int = 100
+    sandbox_timeout_seconds: float = 15.0
 
     # Storage paths (relative to project root by default)
     db_path: Path = Path("data/bizpulse.db")
     knowledge_dir: Path = Path("data/knowledge")
+    charts_dir: Path = Path("outputs/charts")
 
     @property
     def project_root(self) -> Path:

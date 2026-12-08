@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import re
+import json
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +10,8 @@ from pydantic import BaseModel, Field
 
 from bizpulse.db.engine import ReadOnlyDatabase
 from bizpulse.guardrails.sql_guard import SQLGuardrail
+from bizpulse.rag.hybrid import HybridKnowledgeRetriever
+from bizpulse.sandbox.python_runner import PythonSandboxRunner
 from bizpulse.tools.base import ToolDefinition, ToolRegistry
 
 
@@ -45,106 +47,37 @@ class SearchKnowledgeArgs(BaseModel):
     top_k: int = Field(default=3, ge=1, le=8, description="Number of top document sections to return.")
 
 
-def _tokenize_bilingual(text: str) -> set[str]:
-    """Extract lowercase ASCII word tokens + Chinese character unigrams/bigrams."""
-    text_lower = text.lower()
-    ascii_tokens = set(re.findall(r"[a-z0-9_]+", text_lower))
-    cjk_runs = re.findall(r"[\u4e00-\u9fff]+", text_lower)
-    cjk_tokens: set[str] = set()
-    for run in cjk_runs:
-        for ch in run:
-            cjk_tokens.add(ch)
-        for i in range(len(run) - 1):
-            cjk_tokens.add(run[i : i + 2])
-    return ascii_tokens | cjk_tokens
+class RunPythonAnalysisArgs(BaseModel):
+    code: str = Field(
+        ...,
+        description=(
+            "Safe Python analytics code using pre-loaded `data`, `df` (pandas DataFrame), "
+            "`pd`, `np`, `plt`, `math`, `statistics`, and `save_chart(name)`. "
+            "Assign structured summary output to variable `result` or print to stdout."
+        ),
+    )
+    data_json: str = Field(
+        default="[]",
+        description="Optional JSON array of row objects (e.g. from SQL output) injected as `data` and `df`.",
+    )
 
 
-def _load_markdown_sections(knowledge_dir: Path) -> list[dict[str, str]]:
-    """Split markdown files in knowledge_dir into titled sections for grounded retrieval."""
-    sections: list[dict[str, str]] = []
-    if not knowledge_dir.exists():
-        return sections
-
-    for md_file in sorted(knowledge_dir.glob("*.md")):
-        content = md_file.read_text(encoding="utf-8")
-        lines = content.splitlines()
-        doc_title = md_file.stem
-        current_heading = doc_title
-        buffer: list[str] = []
-
-        for line in lines:
-            if line.startswith("# "):
-                body = "\n".join(buffer).strip()
-                if body:
-                    sections.append(
-                        {"source": md_file.name, "section": current_heading, "content": body}
-                    )
-                doc_title = line[2:].strip()
-                current_heading = doc_title
-                buffer = [line]
-            elif line.startswith(("## ", "### ")):
-                body = "\n".join(buffer).strip()
-                if body:
-                    sections.append(
-                        {"source": md_file.name, "section": current_heading, "content": body}
-                    )
-                current_heading = f"{doc_title} > {line.lstrip('#').strip()}"
-                buffer = [line]
-            else:
-                buffer.append(line)
-        body = "\n".join(buffer).strip()
-        if body:
-            sections.append({"source": md_file.name, "section": current_heading, "content": body})
-    return sections
-
-
-def search_knowledge_base(knowledge_dir: Path, query: str, top_k: int = 3) -> list[dict[str, Any]]:
-    """Lightweight bilingual lexical search over markdown sections with source citations."""
-    sections = _load_markdown_sections(knowledge_dir)
-    if not sections:
-        return []
-
-    query_tokens = _tokenize_bilingual(query)
-    scored: list[tuple[float, dict[str, str]]] = []
-
-    for sec in sections:
-        haystack = f"{sec['source']} {sec['section']}\n{sec['content']}"
-        doc_tokens = _tokenize_bilingual(haystack)
-        if not doc_tokens:
-            continue
-
-        overlap = query_tokens & doc_tokens
-        if not overlap:
-            continue
-
-        # Weight 2-char CJK bigrams and longer English terms higher than single CJK chars
-        score = sum(2.5 if len(tok) >= 2 else 0.5 for tok in overlap)
-        # Boost exact query phrase match
-        if query.strip().lower() in haystack.lower():
-            score += 5.0
-        # Slight length normalization
-        score = round(score / (1.0 + len(doc_tokens) / 300.0), 3)
-        scored.append((score, sec))
-
-    scored.sort(key=lambda item: item[0], reverse=True)
-    return [
-        {
-            "score": score,
-            "source": sec["source"],
-            "section": sec["section"],
-            "content": sec["content"],
-        }
-        for score, sec in scored[:top_k]
-    ]
+def search_knowledge_base(knowledge_dir: Path, query: str, top_k: int = 4) -> list[dict[str, Any]]:
+    """Hybrid BM25 + Dense Vector + RRF retrieval over enterprise knowledge docs."""
+    retriever = HybridKnowledgeRetriever(knowledge_dir=knowledge_dir)
+    return [hit.to_dict() for hit in retriever.search(query=query, top_k=top_k)]
 
 
 def build_default_tool_registry(
     db: ReadOnlyDatabase,
     guardrail: SQLGuardrail,
     knowledge_dir: Path,
+    sandbox: PythonSandboxRunner | None = None,
+    retriever: HybridKnowledgeRetriever | None = None,
 ) -> ToolRegistry:
-    """Build the Phase 1 tool registry with DB introspection, guarded SQL, and KB search."""
+    """Build the tool registry with DB introspection, AST-guarded SQL, Hybrid RAG, and Sandbox."""
     registry = ToolRegistry()
+    kb_retriever = retriever or HybridKnowledgeRetriever(knowledge_dir=knowledge_dir)
 
     registry.register(
         ToolDefinition(
@@ -196,17 +129,36 @@ def build_default_tool_registry(
         ToolDefinition(
             name="search_knowledge_docs",
             description=(
-                "Search internal enterprise knowledge documents: official metric definitions "
-                "(Net GMV, Repeat Purchase Rate, Return Rate alert thresholds, region mapping), "
-                "return/ticket SOPs, and internal operational incident briefs."
+                "Hybrid RAG search (BM25 + Dense Vector + RRF) over internal enterprise docs: "
+                "official metric definitions (Net GMV, Repeat Purchase Rate, Return Rate alert "
+                "thresholds, region mapping), return/ticket SOPs, and operational incident briefs."
             ),
             args_schema=SearchKnowledgeArgs,
-            handler=lambda args: search_knowledge_base(
-                knowledge_dir=knowledge_dir,
-                query=args.query,
-                top_k=args.top_k,
-            ),
+            handler=lambda args: [
+                hit.to_dict() for hit in kb_retriever.search(query=args.query, top_k=args.top_k)
+            ],
         )
     )
+
+    if sandbox is not None:
+        def _run_python(args: RunPythonAnalysisArgs) -> dict[str, Any]:
+            parsed_data = json.loads(args.data_json) if args.data_json.strip() else []
+            res = sandbox.run(code=args.code, data=parsed_data)
+            if not res.success:
+                raise RuntimeError(res.error or res.stderr or "Python sandbox execution failed.")
+            return res.to_dict()
+
+        registry.register(
+            ToolDefinition(
+                name="run_python_analysis",
+                description=(
+                    "Execute AST-validated Python analytics code in an isolated sandbox with "
+                    "pandas, numpy, and matplotlib (`df`, `data`, `save_chart`). Use for exact "
+                    "MoM/YoY math, cost-benefit ledgers, statistics, and PNG chart generation."
+                ),
+                args_schema=RunPythonAnalysisArgs,
+                handler=_run_python,
+            )
+        )
 
     return registry

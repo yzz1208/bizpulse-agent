@@ -1,7 +1,7 @@
 [project]
 name = "bizpulse-agent"
-version = "0.1.0"
-description = "Enterprise Multi-Agent Analytics & Decision Platform (SQL Guardrails, Agentic RAG, MCP, HITL, Tracing & Eval)"
+version = "0.2.0"
+description = "Enterprise Multi-Agent Analytics & Decision Platform (SQL Guardrails, Hybrid RAG, Python Sandbox, MCP, LangGraph, HITL, Tracing & Eval)"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
@@ -11,6 +11,12 @@ dependencies = [
     "sqlglot>=26.0.0",
     "rich>=13.9.0",
     "python-dotenv>=1.0.1",
+    "langgraph>=0.3.0",
+    "mcp>=1.6.0",
+    "rank-bm25>=0.2.2",
+    "numpy>=2.0.0",
+    "pandas>=2.2.0",
+    "matplotlib>=3.10.0",
 ]
 
 [project.optional-dependencies]
