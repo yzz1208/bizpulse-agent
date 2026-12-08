@@ -1,0 +1,32 @@
+# Environment & Secrets (NEVER commit real keys)
+.env
+.env.*
+!.env.example
+
+# Python & uv
+.venv/
+.uv_cache/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+dist/
+build/
+
+# Local runtime data & traces (reproducible via seed script)
+data/*.db
+data/*.db-journal
+data/*.db-wal
+data/*.db-shm
+logs/
+traces/
+outputs/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
