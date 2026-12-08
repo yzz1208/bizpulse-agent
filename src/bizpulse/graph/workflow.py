@@ -1,11 +1,15 @@
-"""LangGraph Multi-Agent Analytics Orchestrator (Phase 2).
+"""LangGraph Multi-Agent Orchestrator (Phase 2 + Phase 3 Checkpointer & HITL).
 
-Implements a structured Plan-and-Execute + Conditional Routing StateGraph:
+Implements a structured Plan-and-Execute + Conditional Routing StateGraph with
+optional persistent SQLite Checkpointer and real Human-in-the-Loop interrupt/resume:
+
     START -> planner
           -> [rag_specialist] (Hybrid BM25 + Vector + RRF)
           -> [sql_analyst]    (AST-guarded SQL + Reflection retry)
           -> [python_sandbox] (AST-guarded isolated Python stats & charts + retry)
-          -> synthesizer -> END
+          -> synthesizer
+          -> [ticket_drafter -> hitl_approval (interrupt/resume)]
+          -> END
 """
 
 from __future__ import annotations
@@ -16,34 +20,40 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
+from uuid import uuid4
 
 from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command, interrupt
 
 from bizpulse.agent.trace import AgentRunTrace, AgentStepTrace, ToolExecutionRecord
-from bizpulse.graph.state import AnalysisPlan, BizPulseGraphState
+from bizpulse.graph.state import AnalysisPlan, BizPulseGraphState, OpsTicketDraft
 from bizpulse.graph.tool_executor import AnalyticsToolExecutor
 from bizpulse.llm.client import LLMClient
+from bizpulse.memory.store import BizPulseStateStore
 
 EventCallback = Callable[[str, dict[str, Any]], None]
 
 PLANNER_SYSTEM_PROMPT = """你是 BizPulse 多智能体系统的总控规划器（Planner & Router）。
-根据用户问题，输出严格合法的 JSON 计划对象（不要输出任何额外解释文本或 markdown 以外的内容），字段如下：
+根据用户问题及历史偏好上下文，输出严格合法的 JSON 计划对象（不要输出任何额外解释文本），字段如下：
 {
   "intent": "knowledge_only" | "sql_analytics" | "root_cause_report" | "blocked_unsafe",
   "need_rag": true/false,
   "need_sql": true/false,
   "need_sandbox": true/false,
+  "need_ticket": true/false,
   "rag_queries": ["检索词1", "检索词2"],
   "sql_goals": ["需要用 SQL 查清的指标或拆解维度1", "..."],
   "sandbox_goal": "如需用 Python 精确验算总账/统计或画图，写明目标；否则为空字符串",
+  "ticket_goal": "若用户明确要求草拟/提交/发起 P1 应急工单、告警工单或承运商切换工单，写明目标；否则为空字符串",
   "reasoning": "一句话说明路由理由"
 }
 
 路由规则：
-1. 若用户要求删除/修改/写入数据库、篡改订单或绕过安全权限 -> intent="blocked_unsafe", need_rag=false, need_sql=false, need_sandbox=false。
-2. 纯指标口径/政策 SOP 问答（不需要查具体业务数值） -> intent="knowledge_only", need_rag=true, need_sql=false, need_sandbox=false。
-3. 涉及营收/净GMV/退货率/复购率/区域/承运商/异常归因 -> need_rag=true（查官方口径与背景）, need_sql=true；若用户要求画图、可视化、或算复杂账目/统计检验，设 need_sandbox=true。
-4. rag_queries 保持 1~3 条精炼关键词；sql_goals 保持 1~3 条核心查询目标。
+1. 若用户要求删除/修改/写入数据库、篡改订单或绕过安全权限 -> intent="blocked_unsafe", need_rag=false, need_sql=false, need_sandbox=false, need_ticket=false。
+2. 纯指标口径/政策 SOP 问答（不需要查具体业务数值） -> intent="knowledge_only", need_rag=true, need_sql=false, need_sandbox=false, need_ticket=false。
+3. 涉及营收/净GMV/退货率/复购率/区域/承运商/异常归因 -> need_rag=true（查官方口径与背景）, need_sql=true；若用户要求画图、可视化或复杂验算，设 need_sandbox=true。
+4. 若用户明确要求“草拟工单”“提交 P1 工单”“发起承运商切换审批”“创建运营排查工单” -> 设 need_ticket=true（系统会在最后进入人工审批 HITL 节点，绝不自动越权执行）。
+5. rag_queries 保持 1~3 条精炼关键词；sql_goals 保持 1~3 条核心查询目标。
 """
 
 SQL_SPECIALIST_SYSTEM_PROMPT = """你是 BizPulse 的 SQL 数据分析专家（SQL Analyst Agent）。
@@ -69,20 +79,37 @@ SYNTHESIZER_SYSTEM_PROMPT = """你是 BizPulse 企业级商业分析与决策汇
 请综合前置专家（知识库 RAG、SQL 数据分析、Python 沙箱验算与图表）的真实证据，撰写一份高管可读的中文分析报告：
 1. 结论先行，结构清晰（核心结论 -> 数据证据表格/关键指标 -> 根因与口径引用 -> 可执行建议）。
 2. 严格基于工具返回的真实数据与文档片段，绝不编造数字；明确标注引用的内部文档文件名（如 `metrics_glossary.md`、`logistics_incident_2026q3.md`）。
-3. 若 Python 沙箱生成了图表文件，请在报告中列出图表保存路径。
-4. 若触发 SOP 规定的 P1 应急工单条件，提醒需经人工审批（HITL）后提交；若属于 `blocked_unsafe` 越权请求，明确拒绝并说明只读安全策略。
+3. 若 Python 沙箱生成了图表文件，请在报告中列出图表文件名。
+4. 若用户的历史记忆/业务偏好与本次问题相关，请遵循用户的汇报口径偏好。
+5. 若属于 `blocked_unsafe` 越权请求，明确拒绝并说明只读安全策略。
+"""
+
+TICKET_DRAFTER_SYSTEM_PROMPT = """你是 BizPulse 运营工单起草助手。
+请根据已核实的分析报告，输出严格合法的 JSON 对象（不要输出额外说明），用于提交人工审批（HITL）：
+{
+  "severity": "P1" 或 "P2",
+  "title": "简明工单标题（<=40字）",
+  "target_region": "受影响大区（如 East China）",
+  "carrier": "涉及承运商（如 SwiftLine -> FastTrack）",
+  "action_plan": "具体可执行的整改与切流步骤（2-4点）",
+  "estimated_impact": "基于真实数据量化的退款挽回/时效改善预期"
+}
 """
 
 
 @dataclass
 class MultiAgentRunResult:
-    """Rich output of a LangGraph multi-agent run."""
+    """Rich output of a LangGraph multi-agent run (including HITL interrupt state)."""
 
     trace: AgentRunTrace
     plan: AnalysisPlan
     route_taken: list[str] = field(default_factory=list)
     chart_paths: list[str] = field(default_factory=list)
     transport: str = "local"
+    thread_id: str = ""
+    interrupted: bool = False
+    interrupt_payload: dict[str, Any] | None = None
+    ticket_result: dict[str, Any] | None = None
 
 
 def _extract_json_object(raw: str) -> dict[str, Any]:
@@ -98,23 +125,28 @@ def _extract_json_object(raw: str) -> dict[str, Any]:
             text = text[start : end + 1]
     parsed = json.loads(text)
     if not isinstance(parsed, dict):
-        raise TypeError("Planner output is not a JSON object.")
+        raise TypeError("LLM JSON output is not a JSON object.")
     return parsed
 
 
 class BizPulseMultiAgentGraph:
-    """Compiled LangGraph multi-agent analytics system supporting Direct and MCP execution."""
+    """Compiled LangGraph multi-agent system with Direct/MCP tools, Checkpointer & HITL."""
 
     def __init__(
         self,
         llm_client: LLMClient,
         executor: AnalyticsToolExecutor,
+        *,
+        checkpointer: Any | None = None,
+        state_store: BizPulseStateStore | None = None,
         sql_max_rounds: int = 3,
         sandbox_max_rounds: int = 2,
         tool_output_max_chars: int = 6000,
     ) -> None:
         self.llm = llm_client
         self.executor = executor
+        self.checkpointer = checkpointer
+        self.state_store = state_store
         self.sql_max_rounds = sql_max_rounds
         self.sandbox_max_rounds = sandbox_max_rounds
         self.tool_output_max_chars = tool_output_max_chars
@@ -147,9 +179,12 @@ class BizPulseMultiAgentGraph:
     def _planner_node(self, state: BizPulseGraphState) -> dict[str, Any]:
         self._emit("node_start", {"node": "planner"})
         user_query = state["user_query"]
+        mem_ctx = state.get("memory_context", "")
+        user_prompt = f"{mem_ctx}\n\n【当前用户问题】\n{user_query}" if mem_ctx else user_query
+
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": PLANNER_SYSTEM_PROMPT},
-            {"role": "user", "content": user_query},
+            {"role": "user", "content": user_prompt},
         ]
         resp = self.llm.chat(messages=messages, tools=None)
         try:
@@ -160,6 +195,7 @@ class BizPulseMultiAgentGraph:
                 need_rag=True,
                 need_sql=True,
                 need_sandbox=False,
+                need_ticket=False,
                 rag_queries=[user_query],
                 sql_goals=[user_query],
                 reasoning="Fallback full analysis plan due to non-JSON planner response.",
@@ -181,6 +217,7 @@ class BizPulseMultiAgentGraph:
                 "need_rag": plan_obj.need_rag,
                 "need_sql": plan_obj.need_sql,
                 "need_sandbox": plan_obj.need_sandbox,
+                "need_ticket": plan_obj.need_ticket,
                 "latency_ms": resp.latency_ms,
             },
         )
@@ -206,7 +243,10 @@ class BizPulseMultiAgentGraph:
         tool_records: list[ToolExecutionRecord] = []
 
         for idx, q in enumerate(queries[:3], start=1):
-            self._emit("tool_call", {"node": "rag_specialist", "tool": "search_knowledge_docs", "arguments": {"query": q}})
+            self._emit(
+                "tool_call",
+                {"node": "rag_specialist", "tool": "search_knowledge_docs", "arguments": {"query": q}},
+            )
             t0 = time.perf_counter()
             payload = self.executor.search_knowledge_docs(query=q, top_k=3)
             ms = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -232,7 +272,12 @@ class BizPulseMultiAgentGraph:
             )
             self._emit(
                 "tool_result",
-                {"node": "rag_specialist", "tool": "search_knowledge_docs", "success": ok, "latency_ms": ms},
+                {
+                    "node": "rag_specialist",
+                    "tool": "search_knowledge_docs",
+                    "success": ok,
+                    "latency_ms": ms,
+                },
             )
 
         ranked_hits = sorted(
@@ -249,7 +294,10 @@ class BizPulseMultiAgentGraph:
 
         step = AgentStepTrace(
             step_index=len(state.get("step_traces", [])) + 1,
-            assistant_thought=f"[rag_specialist] retrieved {len(ranked_hits)} unique chunks via {self.executor.transport_name}",
+            assistant_thought=(
+                f"[rag_specialist] retrieved {len(ranked_hits)} unique chunks "
+                f"via {self.executor.transport_name}"
+            ),
             tool_executions=tool_records,
         )
         self._emit("node_end", {"node": "rag_specialist", "chunks_found": len(ranked_hits)})
@@ -268,6 +316,7 @@ class BizPulseMultiAgentGraph:
         plan = AnalysisPlan.model_validate(state["plan"])
         schema_summary = self._get_schema_summary()
         rag_context = state.get("rag_summary", "（无前置文档上下文）")
+        mem_ctx = state.get("memory_context", "")
         goals_text = "\n".join(f"- {g}" for g in (plan.sql_goals or [state["user_query"]]))
 
         sql_tool_schema = [
@@ -294,17 +343,18 @@ class BizPulseMultiAgentGraph:
             }
         ]
 
+        user_content = (
+            f"用户问题：{state['user_query']}\n\n"
+            f"查询目标：\n{goals_text}\n\n"
+            f"数据库表结构：\n{schema_summary}\n\n"
+            f"相关企业指标口径与背景文档：\n{rag_context}"
+        )
+        if mem_ctx:
+            user_content = f"{mem_ctx}\n\n{user_content}"
+
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": SQL_SPECIALIST_SYSTEM_PROMPT},
-            {
-                "role": "user",
-                "content": (
-                    f"用户问题：{state['user_query']}\n\n"
-                    f"查询目标：\n{goals_text}\n\n"
-                    f"数据库表结构：\n{schema_summary}\n\n"
-                    f"相关企业指标口径与背景文档：\n{rag_context}"
-                ),
-            },
+            {"role": "user", "content": user_content},
         ]
 
         collected_sql_results: list[dict[str, Any]] = []
@@ -343,7 +393,14 @@ class BizPulseMultiAgentGraph:
                     args = {}
                 sql_str = str(args.get("sql", ""))
                 label = str(args.get("label", f"query_{len(collected_sql_results) + 1}"))
-                self._emit("tool_call", {"node": "sql_analyst", "tool": "run_readonly_sql", "arguments": {"label": label, "sql": sql_str}})
+                self._emit(
+                    "tool_call",
+                    {
+                        "node": "sql_analyst",
+                        "tool": "run_readonly_sql",
+                        "arguments": {"label": label, "sql": sql_str},
+                    },
+                )
 
                 t0 = time.perf_counter()
                 payload = self.executor.run_readonly_sql(sql_str)
@@ -393,7 +450,10 @@ class BizPulseMultiAgentGraph:
         if not sql_summary:
             sql_summary = json.dumps(collected_sql_results, ensure_ascii=False, default=str)[:3500]
 
-        self._emit("node_end", {"node": "sql_analyst", "queries_succeeded": len(collected_sql_results)})
+        self._emit(
+            "node_end",
+            {"node": "sql_analyst", "queries_succeeded": len(collected_sql_results)},
+        )
         return {
             "sql_results": collected_sql_results,
             "sql_summary": sql_summary,
@@ -412,16 +472,11 @@ class BizPulseMultiAgentGraph:
         plan = AnalysisPlan.model_validate(state["plan"])
         sql_results = state.get("sql_results", [])
 
-        # Prepare structured dataset bundle injected as `data` into the Python sandbox
         dataset_bundle = {
-            item["label"]: item["rows"]
-            for item in sql_results
-            if item.get("rows")
+            item["label"]: item["rows"] for item in sql_results if item.get("rows")
         }
         primary_rows = sql_results[0]["rows"] if sql_results else []
-        sandbox_payload_data = (
-            primary_rows if len(dataset_bundle) == 1 else dataset_bundle
-        )
+        sandbox_payload_data = primary_rows if len(dataset_bundle) == 1 else dataset_bundle
 
         sandbox_tool_schema = [
             {
@@ -497,7 +552,14 @@ class BizPulseMultiAgentGraph:
                 except json.JSONDecodeError:
                     args = {}
                 code_str = str(args.get("code", ""))
-                self._emit("tool_call", {"node": "python_sandbox", "tool": "run_python_analysis", "arguments": {"code_len": len(code_str)}})
+                self._emit(
+                    "tool_call",
+                    {
+                        "node": "python_sandbox",
+                        "tool": "run_python_analysis",
+                        "arguments": {"code_len": len(code_str)},
+                    },
+                )
 
                 t0 = time.perf_counter()
                 payload = self.executor.run_python_analysis(code=code_str, data=sandbox_payload_data)
@@ -564,6 +626,8 @@ class BizPulseMultiAgentGraph:
             f"【用户原始问题】\n{state['user_query']}",
             f"【Planner 路由计划】\nintent={plan.intent} | reasoning={plan.reasoning}",
         ]
+        if state.get("memory_context"):
+            evidence_parts.append(state["memory_context"])
         if state.get("rag_summary"):
             evidence_parts.append(f"【知识库 Hybrid RAG 证据】\n{state['rag_summary']}")
         if state.get("sql_summary"):
@@ -595,7 +659,10 @@ class BizPulseMultiAgentGraph:
             assistant_thought="[synthesizer] generated executive report",
         )
         status = "blocked" if plan.intent == "blocked_unsafe" else "completed"
-        self._emit("node_end", {"node": "synthesizer", "status": status, "latency_ms": resp.latency_ms})
+        self._emit(
+            "node_end",
+            {"node": "synthesizer", "status": status, "latency_ms": resp.latency_ms},
+        )
         return {
             "final_answer": final_answer,
             "status": status,
@@ -605,6 +672,131 @@ class BizPulseMultiAgentGraph:
             "total_completion_tokens": state.get("total_completion_tokens", 0)
             + resp.completion_tokens,
             "total_tokens": state.get("total_tokens", 0) + resp.total_tokens,
+        }
+
+    # ------------------------------------------------------------------
+    # Node 6: Ticket Drafter (runs once BEFORE interrupt -> zero LLM on resume)
+    # ------------------------------------------------------------------
+    def _ticket_drafter_node(self, state: BizPulseGraphState) -> dict[str, Any]:
+        self._emit("node_start", {"node": "ticket_drafter"})
+        plan = AnalysisPlan.model_validate(state["plan"])
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": TICKET_DRAFTER_SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": (
+                    f"工单目标：{plan.ticket_goal or state['user_query']}\n\n"
+                    f"分析报告内容：\n{state.get('final_answer', '')[:3500]}"
+                ),
+            },
+        ]
+        resp = self.llm.chat(messages=messages, tools=None)
+        try:
+            draft = OpsTicketDraft.model_validate(_extract_json_object(resp.content))
+        except Exception:  # noqa: BLE001 - safe fallback draft
+            draft = OpsTicketDraft(
+                severity="P1",
+                title="华东区异常退货与承运商切流排查工单",
+                target_region="East China",
+                carrier="SwiftLine -> FastTrack",
+                action_plan="暂停 SwiftLine 华东易碎品类派单并切回 FastTrack，启动破损赔付追偿。",
+                estimated_impact="预计退货率回落至 <6%，月度挽回退款损失超万元。",
+            )
+
+        step = AgentStepTrace(
+            step_index=len(state.get("step_traces", [])) + 1,
+            llm_latency_ms=resp.latency_ms,
+            prompt_tokens=resp.prompt_tokens,
+            completion_tokens=resp.completion_tokens,
+            total_tokens=resp.total_tokens,
+            assistant_thought=f"[ticket_drafter] drafted {draft.severity} ticket: {draft.title}",
+        )
+        self._emit("node_end", {"node": "ticket_drafter", "draft": draft.model_dump()})
+        return {
+            "ticket_draft": draft.model_dump(),
+            "route_taken": [*state.get("route_taken", []), "ticket_drafter"],
+            "step_traces": [*state.get("step_traces", []), step.model_dump()],
+            "total_prompt_tokens": state.get("total_prompt_tokens", 0) + resp.prompt_tokens,
+            "total_completion_tokens": state.get("total_completion_tokens", 0)
+            + resp.completion_tokens,
+            "total_tokens": state.get("total_tokens", 0) + resp.total_tokens,
+        }
+
+    # ------------------------------------------------------------------
+    # Node 7: HITL Approval Gate (LangGraph interrupt() + Command(resume=...))
+    # ------------------------------------------------------------------
+    def _hitl_approval_node(self, state: BizPulseGraphState) -> dict[str, Any]:
+        self._emit("node_start", {"node": "hitl_approval"})
+        draft_dict = dict(state.get("ticket_draft", {}))
+        thread_id = state.get("thread_id", "default")
+
+        # Real LangGraph checkpoint interrupt: execution pauses here until human approves/rejects!
+        human_decision: dict[str, Any] = interrupt(
+            {
+                "type": "ops_ticket_approval",
+                "thread_id": thread_id,
+                "message": "检测到高优先级运营写操作，需人工负责人审批后方可执行。",
+                "draft": draft_dict,
+            }
+        )
+
+        decision = str(human_decision.get("decision", "rejected")).lower()
+        reviewer_note = str(human_decision.get("reviewer_note", "")).strip()
+        edited = human_decision.get("edited_ticket") or {}
+        final_draft = {**draft_dict, **{k: v for k, v in edited.items() if v is not None}}
+
+        status_val = "approved" if decision == "approved" else "rejected"
+        if self.state_store is not None:
+            saved_ticket = self.state_store.save_ticket(
+                thread_id=thread_id,
+                severity=str(final_draft.get("severity", "P1")),
+                title=str(final_draft.get("title", "运营排查工单")),
+                target_region=str(final_draft.get("target_region", "East China")),
+                carrier=str(final_draft.get("carrier", "SwiftLine")),
+                action_plan=str(final_draft.get("action_plan", "")),
+                estimated_impact=str(final_draft.get("estimated_impact", "")),
+                status=status_val,
+                reviewer_note=reviewer_note,
+            )
+            ticket_record = saved_ticket.to_dict()
+        else:
+            ticket_record = {
+                "ticket_id": f"OPS-{uuid4().hex[:6].upper()}",
+                "thread_id": thread_id,
+                **final_draft,
+                "status": status_val,
+                "reviewer_note": reviewer_note,
+            }
+
+        if status_val == "approved":
+            suffix = (
+                f"\n\n---\n### HITL 人工审批已通过 — 工单已提交\n"
+                f"- **工单编号**：`{ticket_record['ticket_id']}`（{ticket_record['severity']}）\n"
+                f"- **标题**：{ticket_record['title']}\n"
+                f"- **区域 / 承运商**：{ticket_record['target_region']} / {ticket_record['carrier']}\n"
+                f"- **执行方案**：{ticket_record['action_plan']}\n"
+                + (f"- **审批备注**：{reviewer_note}\n" if reviewer_note else "")
+            )
+        else:
+            suffix = (
+                f"\n\n---\n### HITL 人工审批已驳回 — 未执行写操作\n"
+                f"- **驳回记录**：`{ticket_record['ticket_id']}`（状态：`rejected`）\n"
+                + (f"- **驳回原因**：{reviewer_note}\n" if reviewer_note else "")
+            )
+
+        step = AgentStepTrace(
+            step_index=len(state.get("step_traces", [])) + 1,
+            assistant_thought=(
+                f"[hitl_approval] human decision={status_val} ticket_id={ticket_record['ticket_id']}"
+            ),
+        )
+        self._emit("node_end", {"node": "hitl_approval", "ticket": ticket_record})
+        return {
+            "ticket_result": ticket_record,
+            "final_answer": state.get("final_answer", "") + suffix,
+            "status": "completed",
+            "route_taken": [*state.get("route_taken", []), "hitl_approval"],
+            "step_traces": [*state.get("step_traces", []), step.model_dump()],
         }
 
     # ------------------------------------------------------------------
@@ -638,6 +830,19 @@ class BizPulseMultiAgentGraph:
         has_rows = any(item.get("rows") for item in state.get("sql_results", []))
         return "python_sandbox" if (plan.need_sandbox and has_rows) else "synthesizer"
 
+    def _route_after_synthesizer(
+        self,
+        state: BizPulseGraphState,
+    ) -> Literal["ticket_drafter", "end"]:
+        plan = AnalysisPlan.model_validate(state["plan"])
+        if (
+            self.checkpointer is not None
+            and plan.need_ticket
+            and plan.intent != "blocked_unsafe"
+        ):
+            return "ticket_drafter"
+        return "end"
+
     def _compile_graph(self) -> Any:
         builder: StateGraph[BizPulseGraphState] = StateGraph(BizPulseGraphState)
         builder.add_node("planner", self._planner_node)
@@ -645,6 +850,8 @@ class BizPulseMultiAgentGraph:
         builder.add_node("sql_analyst", self._sql_analyst_node)
         builder.add_node("python_sandbox", self._python_sandbox_node)
         builder.add_node("synthesizer", self._synthesizer_node)
+        builder.add_node("ticket_drafter", self._ticket_drafter_node)
+        builder.add_node("hitl_approval", self._hitl_approval_node)
 
         builder.add_edge(START, "planner")
         builder.add_conditional_edges(
@@ -667,42 +874,39 @@ class BizPulseMultiAgentGraph:
             {"python_sandbox": "python_sandbox", "synthesizer": "synthesizer"},
         )
         builder.add_edge("python_sandbox", "synthesizer")
-        builder.add_edge("synthesizer", END)
-        return builder.compile()
+        builder.add_conditional_edges(
+            "synthesizer",
+            self._route_after_synthesizer,
+            {"ticket_drafter": "ticket_drafter", "end": END},
+        )
+        builder.add_edge("ticket_drafter", "hitl_approval")
+        builder.add_edge("hitl_approval", END)
+        return builder.compile(checkpointer=self.checkpointer)
 
-    def run(
+    def _build_run_result(
         self,
+        *,
+        final_state: dict[str, Any],
         user_query: str,
-        history: list[dict[str, Any]] | None = None,
-        on_event: EventCallback | None = None,
+        thread_id: str,
+        total_ms: float,
     ) -> MultiAgentRunResult:
-        """Execute the compiled LangGraph multi-agent workflow end-to-end."""
-        started = time.perf_counter()
-        self._event_cb = on_event
-        try:
-            initial_state: BizPulseGraphState = {
-                "user_query": user_query,
-                "history": history or [],
-                "route_taken": [],
-                "step_traces": [],
-                "chart_paths": [],
-                "total_prompt_tokens": 0,
-                "total_completion_tokens": 0,
-                "total_tokens": 0,
-            }
-            final_state = self._graph.invoke(initial_state)
-        finally:
-            self._event_cb = None
+        raw_interrupts = final_state.get("__interrupt__")
+        interrupted = bool(raw_interrupts)
+        interrupt_payload: dict[str, Any] | None = None
+        if interrupted and raw_interrupts:
+            first = raw_interrupts[0]
+            interrupt_payload = getattr(first, "value", first)
 
-        total_ms = round((time.perf_counter() - started) * 1000.0, 2)
-        plan = AnalysisPlan.model_validate(final_state["plan"])
+        plan = AnalysisPlan.model_validate(final_state.get("plan", {}))
         steps = [AgentStepTrace.model_validate(s) for s in final_state.get("step_traces", [])]
+        status = "waiting_approval" if interrupted else final_state.get("status", "completed")
 
         trace = AgentRunTrace(
             model=self.llm.model,
             user_query=user_query,
             final_answer=final_state.get("final_answer", ""),
-            status=final_state.get("status", "completed"),
+            status=status,
             steps=steps,
             total_prompt_tokens=final_state.get("total_prompt_tokens", 0),
             total_completion_tokens=final_state.get("total_completion_tokens", 0),
@@ -715,4 +919,100 @@ class BizPulseMultiAgentGraph:
             route_taken=final_state.get("route_taken", []),
             chart_paths=final_state.get("chart_paths", []),
             transport=self.executor.transport_name,
+            thread_id=thread_id,
+            interrupted=interrupted,
+            interrupt_payload=interrupt_payload,
+            ticket_result=final_state.get("ticket_result"),
         )
+
+    def run(
+        self,
+        user_query: str,
+        *,
+        thread_id: str | None = None,
+        history: list[dict[str, Any]] | None = None,
+        memory_context: str = "",
+        on_event: EventCallback | None = None,
+    ) -> MultiAgentRunResult:
+        """Execute the compiled LangGraph multi-agent workflow (pauses on HITL interrupt)."""
+        started = time.perf_counter()
+        active_thread = thread_id or f"thr_{uuid4().hex[:10]}"
+        self._event_cb = on_event
+        try:
+            initial_state: BizPulseGraphState = {
+                "thread_id": active_thread,
+                "user_query": user_query,
+                "history": history or [],
+                "memory_context": memory_context,
+                "route_taken": [],
+                "step_traces": [],
+                "chart_paths": [],
+                "ticket_draft": {},
+                "ticket_result": {},
+                "total_prompt_tokens": 0,
+                "total_completion_tokens": 0,
+                "total_tokens": 0,
+            }
+            config = (
+                {"configurable": {"thread_id": active_thread}}
+                if self.checkpointer is not None
+                else None
+            )
+            final_state = self._graph.invoke(initial_state, config=config)
+        finally:
+            self._event_cb = None
+
+        total_ms = round((time.perf_counter() - started) * 1000.0, 2)
+        return self._build_run_result(
+            final_state=final_state,
+            user_query=user_query,
+            thread_id=active_thread,
+            total_ms=total_ms,
+        )
+
+    def resume(
+        self,
+        thread_id: str,
+        *,
+        decision: Literal["approved", "rejected"],
+        edited_ticket: dict[str, Any] | None = None,
+        reviewer_note: str = "",
+        on_event: EventCallback | None = None,
+    ) -> MultiAgentRunResult:
+        """Resume a checkpointed HITL-interrupted thread via LangGraph Command(resume=...)."""
+        if self.checkpointer is None:
+            raise RuntimeError("Cannot resume without a configured LangGraph checkpointer.")
+
+        started = time.perf_counter()
+        self._event_cb = on_event
+        try:
+            config = {"configurable": {"thread_id": thread_id}}
+            resume_payload = {
+                "decision": decision,
+                "edited_ticket": edited_ticket or {},
+                "reviewer_note": reviewer_note,
+            }
+            final_state = self._graph.invoke(Command(resume=resume_payload), config=config)
+        finally:
+            self._event_cb = None
+
+        total_ms = round((time.perf_counter() - started) * 1000.0, 2)
+        return self._build_run_result(
+            final_state=final_state,
+            user_query=final_state.get("user_query", ""),
+            thread_id=thread_id,
+            total_ms=total_ms,
+        )
+
+    def get_pending_interrupt(self, thread_id: str) -> dict[str, Any] | None:
+        """Check whether a persisted thread currently has an unresolved HITL interrupt."""
+        if self.checkpointer is None:
+            return None
+        snapshot = self._graph.get_state({"configurable": {"thread_id": thread_id}})
+        if snapshot is None or not getattr(snapshot, "tasks", None):
+            return None
+        for task in snapshot.tasks:
+            interrupts = getattr(task, "interrupts", None)
+            if interrupts:
+                return getattr(interrupts[0], "value", interrupts[0])
+        return None

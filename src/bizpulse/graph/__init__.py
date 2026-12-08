@@ -1,6 +1,6 @@
-"""LangGraph Multi-Agent Orchestrator for BizPulse (Phase 2)."""
+"""LangGraph Multi-Agent Orchestrator for BizPulse (Phase 2 + Phase 3 HITL)."""
 
-from bizpulse.graph.state import AnalysisPlan, BizPulseGraphState
+from bizpulse.graph.state import AnalysisPlan, BizPulseGraphState, OpsTicketDraft
 from bizpulse.graph.tool_executor import (
     AnalyticsToolExecutor,
     LocalToolExecutor,
@@ -16,4 +16,5 @@ __all__ = [
     "LocalToolExecutor",
     "MCPToolExecutor",
     "MultiAgentRunResult",
+    "OpsTicketDraft",
 ]

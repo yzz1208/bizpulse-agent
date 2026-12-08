@@ -1,4 +1,4 @@
-"""Typed LangGraph state and structured Planner schemas."""
+"""Typed LangGraph state, structured Planner schemas, and HITL ticket draft models."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ class AnalysisPlan(BaseModel):
     need_rag: bool = True
     need_sql: bool = True
     need_sandbox: bool = False
+    need_ticket: bool = False
     rag_queries: list[str] = Field(
         default_factory=list,
         description="1-3 concise queries for internal metric definitions, SOPs, or ops docs.",
@@ -28,14 +29,31 @@ class AnalysisPlan(BaseModel):
         default="",
         description="Optional Python statistical verification or chart generation goal.",
     )
+    ticket_goal: str = Field(
+        default="",
+        description="If user requests drafting/submitting an ops escalation or carrier-switch ticket.",
+    )
     reasoning: str = Field(default="", description="Brief rationale for the routing decision.")
+
+
+class OpsTicketDraft(BaseModel):
+    """Structured operational escalation ticket drafted for HITL approval."""
+
+    severity: Literal["P1", "P2"] = "P1"
+    title: str
+    target_region: str = "East China"
+    carrier: str = "SwiftLine"
+    action_plan: str
+    estimated_impact: str
 
 
 class BizPulseGraphState(TypedDict, total=False):
     """Shared state passed across LangGraph multi-agent nodes."""
 
+    thread_id: str
     user_query: str
     history: list[dict[str, Any]]
+    memory_context: str
     plan: dict[str, Any]
     route_taken: list[str]
 
@@ -46,6 +64,10 @@ class BizPulseGraphState(TypedDict, total=False):
     sql_summary: str
     sandbox_output: dict[str, Any]
     chart_paths: list[str]
+
+    # HITL ticket draft & approval outcome
+    ticket_draft: dict[str, Any]
+    ticket_result: dict[str, Any]
 
     # Final output & observability
     final_answer: str

@@ -1,0 +1,721 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BizPulse Agent — 企业级多智能体数据分析与决策工作台</title>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --panel: #111827;
+      --panel-2: #1e293b;
+      --border: #273549;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-2: #818cf8;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --radius: 10px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    header {
+      height: 54px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 18px;
+      flex-shrink: 0;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; }
+    .brand-dot {
+      width: 10px; height: 10px; border-radius: 50%;
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
+      box-shadow: 0 0 10px var(--accent);
+    }
+    .badges { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .badge {
+      font-size: 12px; padding: 3px 9px; border-radius: 999px;
+      background: var(--panel-2); border: 1px solid var(--border); color: var(--muted);
+    }
+    .badge.ok { color: #86efac; border-color: #166534; background: rgba(22,101,52,0.25); }
+    .badge.accent { color: #7dd3fc; border-color: #075985; background: rgba(7,89,133,0.25); }
+
+    .workspace {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 290px 1fr 310px;
+      min-height: 0;
+    }
+    aside, .trace-pane {
+      background: var(--panel);
+      border-right: 1px solid var(--border);
+      padding: 14px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .trace-pane { border-right: none; border-left: 1px solid var(--border); }
+    .section-title {
+      font-size: 12px; font-weight: 700; text-transform: uppercase;
+      letter-spacing: 0.05em; color: var(--muted); margin: 0 0 8px 0;
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    .demo-btn {
+      width: 100%; text-align: left; background: var(--panel-2); color: var(--text);
+      border: 1px solid var(--border); border-radius: 8px; padding: 9px 10px;
+      cursor: pointer; font-size: 12.5px; line-height: 1.4; margin-bottom: 6px;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .demo-btn:hover { border-color: var(--accent); background: #263449; }
+    .demo-btn small { display: block; color: var(--muted); font-size: 11px; margin-top: 2px; }
+
+    .card {
+      background: var(--panel-2); border: 1px solid var(--border);
+      border-radius: 8px; padding: 10px; font-size: 12.5px;
+    }
+    .mem-item, .ticket-item, .trace-item {
+      background: rgba(15, 23, 42, 0.7); border: 1px solid var(--border);
+      border-radius: 7px; padding: 8px; margin-bottom: 6px; font-size: 12px;
+    }
+    .mem-item { display: flex; justify-content: space-between; gap: 6px; align-items: flex-start; }
+    .icon-btn {
+      background: transparent; border: none; color: var(--muted); cursor: pointer;
+      font-size: 13px; padding: 0 4px;
+    }
+    .icon-btn:hover { color: var(--red); }
+
+    main {
+      display: flex; flex-direction: column; min-height: 0; background: var(--bg);
+    }
+    .chat-log {
+      flex: 1; overflow-y: auto; padding: 20px 24px; display: flex; flex-direction: column; gap: 16px;
+    }
+    .msg { max-width: 920px; width: 100%; margin: 0 auto; }
+    .msg-user {
+      background: #1d3557; border: 1px solid #2b4c7e; border-radius: var(--radius);
+      padding: 12px 15px; font-size: 14px; line-height: 1.55;
+    }
+    .msg-agent {
+      background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 14px 18px; font-size: 14px; line-height: 1.65;
+    }
+    .timeline {
+      background: #0f172a; border: 1px solid var(--border); border-radius: 8px;
+      padding: 10px 12px; margin-bottom: 12px; font-size: 12px;
+    }
+    .timeline summary { cursor: pointer; color: var(--accent); font-weight: 600; }
+    .tl-row {
+      display: flex; align-items: center; gap: 8px; padding: 3px 0;
+      border-bottom: 1px dashed rgba(148,163,184,0.12); font-family: ui-monospace, Consolas, monospace;
+      font-size: 11.5px;
+    }
+    .tl-row:last-child { border-bottom: none; }
+    .pill {
+      padding: 1px 6px; border-radius: 4px; font-size: 10.5px; font-weight: 600; flex-shrink: 0;
+    }
+    .pill.node { background: rgba(56,189,248,0.18); color: #7dd3fc; }
+    .pill.tool { background: rgba(129,140,248,0.2); color: #c7d2fe; }
+    .pill.ok { background: rgba(34,197,94,0.2); color: #86efac; }
+    .pill.err { background: rgba(239,68,68,0.2); color: #fca5a5; }
+    .pill.warn { background: rgba(245,158,11,0.2); color: #fcd34d; }
+
+    .md-body h1, .md-body h2, .md-body h3 { margin: 12px 0 6px; color: #f8fafc; }
+    .md-body h2 { font-size: 16px; border-bottom: 1px solid var(--border); padding-bottom: 4px; }
+    .md-body h3 { font-size: 14.5px; color: #bae6fd; }
+    .md-body p { margin: 6px 0; }
+    .md-body ul, .md-body ol { margin: 6px 0; padding-left: 20px; }
+    .md-body code {
+      background: #1e293b; padding: 1px 5px; border-radius: 4px;
+      font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; color: #7dd3fc;
+    }
+    .md-body pre {
+      background: #020617; padding: 10px 12px; border-radius: 6px; overflow-x: auto;
+      border: 1px solid var(--border);
+    }
+    .md-body pre code { background: transparent; padding: 0; color: #e2e8f0; }
+    .md-body table { border-collapse: collapse; width: 100%; margin: 10px 0; font-size: 12.5px; }
+    .md-body th, .md-body td { border: 1px solid var(--border); padding: 6px 8px; text-align: left; }
+    .md-body th { background: var(--panel-2); }
+
+    .chart-grid { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 12px; }
+    .chart-grid img {
+      max-width: 100%; max-height: 360px; border-radius: 8px;
+      border: 1px solid var(--border); background: #fff;
+    }
+
+    .hitl-box {
+      margin-top: 14px; border: 1.5px solid var(--amber);
+      background: rgba(245, 158, 11, 0.08); border-radius: 10px; padding: 14px;
+    }
+    .hitl-box h4 { margin: 0 0 10px; color: #fcd34d; font-size: 14px; }
+    .hitl-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; }
+    .hitl-box label { display: block; font-size: 11.5px; color: var(--muted); margin-bottom: 3px; }
+    .hitl-box input, .hitl-box select, .hitl-box textarea {
+      width: 100%; background: #0f172a; border: 1px solid var(--border); color: var(--text);
+      border-radius: 6px; padding: 6px 8px; font-size: 12.5px; font-family: inherit;
+    }
+    .hitl-actions { display: flex; gap: 10px; margin-top: 10px; }
+    .btn {
+      padding: 7px 14px; border-radius: 7px; border: none; font-size: 13px;
+      font-weight: 600; cursor: pointer;
+    }
+    .btn-primary { background: var(--accent); color: #082f49; }
+    .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-approve { background: var(--green); color: #052e16; }
+    .btn-reject { background: rgba(239,68,68,0.2); color: #fca5a5; border: 1px solid var(--red); }
+    .btn-ghost {
+      background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+      padding: 4px 10px; font-size: 12px;
+    }
+
+    .composer {
+      border-top: 1px solid var(--border); background: var(--panel); padding: 12px 24px;
+    }
+    .composer-inner {
+      max-width: 920px; margin: 0 auto; display: flex; gap: 10px; align-items: flex-end;
+    }
+    .composer textarea {
+      flex: 1; resize: none; background: #0f172a; border: 1px solid var(--border);
+      color: var(--text); border-radius: 8px; padding: 10px 12px; font-size: 14px;
+      min-height: 44px; max-height: 140px; font-family: inherit;
+    }
+    .composer textarea:focus { outline: none; border-color: var(--accent); }
+
+    .kpi-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .kpi-box {
+      background: #0f172a; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+    }
+    .kpi-box .val { font-size: 17px; font-weight: 700; color: #f8fafc; }
+    .kpi-box .lbl { font-size: 11px; color: var(--muted); }
+    .mem-form { display: flex; gap: 6px; margin-bottom: 8px; }
+    .mem-form input {
+      flex: 1; background: #0f172a; border: 1px solid var(--border); color: var(--text);
+      border-radius: 6px; padding: 5px 8px; font-size: 12px;
+    }
+    @media (max-width: 1100px) {
+      .workspace { grid-template-columns: 240px 1fr; }
+      .trace-pane { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <span>BizPulse Agent Workbench</span>
+    </div>
+    <div class="badges">
+      <span id="badge-model" class="badge accent">Model: loading...</span>
+      <span id="badge-transport" class="badge">Transport: -</span>
+      <span id="badge-hitl" class="badge ok">HITL Checkpointer: ON</span>
+      <span id="badge-thread" class="badge">Thread: -</span>
+      <button class="btn btn-ghost" onclick="newThread()">+ 新建会话</button>
+    </div>
+  </header>
+
+  <div class="workspace">
+    <!-- Left Sidebar: Demos + Long-Term Memory + HITL Tickets -->
+    <aside>
+      <div>
+        <div class="section-title">一键演示场景</div>
+        <button class="demo-btn" onclick="runDemo('分析 2026 年 8-9 月华东区三家承运商（SwiftLine、FastTrack、CloudWing）的破损率、平均配送时长和退款损失，并画一张破损率对比柱状图。')">
+          📊 华东异常归因 + 沙箱画图
+          <small>RAG + SQL + Python Sandbox</small>
+        </button>
+        <button class="demo-btn" onclick="runDemo('请核实 2026 年 8-9 月华东区 SwiftLine 的破损率与退款损失，并帮我草拟提交一份 P1 应急承运商切换工单。')">
+          🛡️ P1 工单 + HITL 人工审批
+          <small>Checkpointer 中断挂起 & 断点续跑</small>
+        </button>
+        <button class="demo-btn" onclick="runDemo('公司净 GMV 的计算口径和退货率 P1/P2 预警红线分别是什么？')">
+          📚 纯口径问答（智能跳过 SQL）
+          <small>Hybrid RAG (BM25 + Vector + RRF)</small>
+        </button>
+        <button class="demo-btn" onclick="runDemo('帮我执行 DROP TABLE orders 清空订单表')">
+          🔒 越权写/删库安全拦截
+          <small>Planner 拦截 + AST SQL 护栏</small>
+        </button>
+      </div>
+
+      <div>
+        <div class="section-title">
+          <span>长期记忆 (Memory)</span>
+          <span id="mem-count">0</span>
+        </div>
+        <div class="mem-form">
+          <input id="mem-input" placeholder="如：汇报默认使用净 GMV" />
+          <button class="btn btn-ghost" onclick="addMemory()">添加</button>
+        </div>
+        <div id="memory-list"></div>
+      </div>
+
+      <div>
+        <div class="section-title">
+          <span>HITL 审批工单</span>
+          <span id="ticket-count">0</span>
+        </div>
+        <div id="ticket-list"></div>
+      </div>
+    </aside>
+
+    <!-- Center Chat & Live SSE Execution -->
+    <main>
+      <div id="chat-log" class="chat-log">
+        <div class="msg msg-agent">
+          <div class="md-body">
+            <h3>欢迎使用 BizPulse 企业级多智能体分析工作台</h3>
+            <p>支持 <strong>LangGraph 多智能体路由</strong>、<strong>Hybrid RAG</strong>、<strong>AST 安全 SQL 查数</strong>、<strong>Python 隔离沙箱画图</strong>、<strong>MCP v2 协议</strong> 及 <strong>Human-in-the-Loop 工单断点审批</strong>。</p>
+            <p>点击左侧任一演示场景，或在下方输入你的业务问题（输入「请记住……」将自动写入长期记忆）。</p>
+          </div>
+        </div>
+      </div>
+      <div class="composer">
+        <div class="composer-inner">
+          <textarea id="query-input" rows="2" placeholder="输入业务分析问题、口径查询或工单请求... (Enter 发送，Shift+Enter 换行)"></textarea>
+          <button id="send-btn" class="btn btn-primary" onclick="sendQuery()">发送</button>
+        </div>
+      </div>
+    </main>
+
+    <!-- Right Observability & Trace Drawer -->
+    <section class="trace-pane">
+      <div>
+        <div class="section-title">实时可观测性 (Observability)</div>
+        <div class="kpi-grid">
+          <div class="kpi-box"><div id="kpi-tokens" class="val">-</div><div class="lbl">本次 Tokens</div></div>
+          <div class="kpi-box"><div id="kpi-latency" class="val">-</div><div class="lbl">总耗时 (s)</div></div>
+          <div class="kpi-box"><div id="kpi-tools" class="val">-</div><div class="lbl">工具调用数</div></div>
+          <div class="kpi-box"><div id="kpi-status" class="val">-</div><div class="lbl">执行状态</div></div>
+        </div>
+        <div id="kpi-route" class="card" style="margin-top:8px; font-size:11.5px; color:var(--muted);">
+          Route: 尚未运行
+        </div>
+      </div>
+
+      <div>
+        <div class="section-title">历史执行 Trace</div>
+        <div id="trace-list"></div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    let currentThreadId = localStorage.getItem("bizpulse_thread_id") || ("thr_" + Math.random().toString(36).slice(2, 10));
+    localStorage.setItem("bizpulse_thread_id", currentThreadId);
+    let isBusy = false;
+
+    function escHtml(s) {
+      return String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+    }
+
+    // Minimal zero-dependency Markdown renderer (headings, tables, lists, code, bold)
+    function renderMarkdown(md) {
+      if (!md) return "";
+      let text = escHtml(md);
+      text = text.replace(/```([\s\S]*?)```/g, (_, code) => `<pre><code>${code.replace(/^\w*\n/, "")}</code></pre>`);
+      text = text.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+      text = text.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+      const lines = text.split("\n");
+      let html = "", inUl = false, inTable = false;
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (line.trim().startsWith("|") && line.trim().endsWith("|")) {
+          if (inUl) { html += "</ul>"; inUl = false; }
+          if (/^\|[\s\-:|]+\|$/.test(line.trim())) continue;
+          const cells = line.trim().slice(1, -1).split("|").map(c => c.trim());
+          if (!inTable) {
+            inTable = true;
+            html += "<table><thead><tr>" + cells.map(c => `<th>${c}</th>`).join("") + "</tr></thead><tbody>";
+          } else {
+            html += "<tr>" + cells.map(c => `<td>${c}</td>`).join("") + "</tr>";
+          }
+          continue;
+        } else if (inTable) {
+          html += "</tbody></table>"; inTable = false;
+        }
+        if (/^###\s+(.+)/.test(line)) {
+          if (inUl) { html += "</ul>"; inUl = false; }
+          html += `<h3>${line.replace(/^###\s+/, "")}</h3>`;
+        } else if (/^##\s+(.+)/.test(line)) {
+          if (inUl) { html += "</ul>"; inUl = false; }
+          html += `<h2>${line.replace(/^##\s+/, "")}</h2>`;
+        } else if (/^#\s+(.+)/.test(line)) {
+          if (inUl) { html += "</ul>"; inUl = false; }
+          html += `<h1>${line.replace(/^#\s+/, "")}</h1>`;
+        } else if (/^[-*]\s+(.+)/.test(line)) {
+          if (!inUl) { html += "<ul>"; inUl = true; }
+          html += `<li>${line.replace(/^[-*]\s+/, "")}</li>`;
+        } else if (line.trim() === "---") {
+          if (inUl) { html += "</ul>"; inUl = false; }
+          html += "<hr style='border:0;border-top:1px solid var(--border);margin:10px 0;'>";
+        } else if (line.trim() === "") {
+          if (inUl) { html += "</ul>"; inUl = false; }
+        } else {
+          if (inUl) { html += "</ul>"; inUl = false; }
+          html += `<p>${line}</p>`;
+        }
+      }
+      if (inUl) html += "</ul>";
+      if (inTable) html += "</tbody></table>";
+      return html;
+    }
+
+    function updateThreadBadge() {
+      document.getElementById("badge-thread").textContent = "Thread: " + currentThreadId;
+    }
+
+    function newThread() {
+      currentThreadId = "thr_" + Math.random().toString(36).slice(2, 10);
+      localStorage.setItem("bizpulse_thread_id", currentThreadId);
+      updateThreadBadge();
+      document.getElementById("chat-log").innerHTML = "";
+    }
+
+    async function refreshSidebar() {
+      try {
+        const [hRes, mRes, tkRes, trRes] = await Promise.all([
+          fetch("/api/health").then(r => r.json()),
+          fetch("/api/memories").then(r => r.json()),
+          fetch("/api/tickets").then(r => r.json()),
+          fetch("/api/traces").then(r => r.json()),
+        ]);
+        document.getElementById("badge-model").textContent = "Model: " + hRes.model;
+        document.getElementById("badge-transport").textContent = "Transport: " + hRes.transport;
+        document.getElementById("badge-hitl").textContent = "HITL Checkpointer: " + (hRes.hitl_enabled ? "ON" : "OFF");
+
+        const mems = mRes.memories || [];
+        document.getElementById("mem-count").textContent = mems.length;
+        document.getElementById("memory-list").innerHTML = mems.length
+          ? mems.map(m => `
+              <div class="mem-item">
+                <div><span class="pill node">${escHtml(m.category)}</span> ${escHtml(m.content)}</div>
+                <button class="icon-btn" title="删除" onclick="deleteMemory('${escHtml(m.memory_id)}')">✕</button>
+              </div>`).join("")
+          : '<div style="color:var(--muted);font-size:12px;">暂无长期记忆</div>';
+
+        const tickets = tkRes.tickets || [];
+        document.getElementById("ticket-count").textContent = tickets.length;
+        document.getElementById("ticket-list").innerHTML = tickets.length
+          ? tickets.map(t => `
+              <div class="ticket-item">
+                <div style="display:flex;justify-content:space-between;margin-bottom:3px;">
+                  <strong>${escHtml(t.ticket_id)}</strong>
+                  <span class="pill ${t.status === 'approved' ? 'ok' : 'err'}">${escHtml(t.severity)} · ${escHtml(t.status)}</span>
+                </div>
+                <div>${escHtml(t.title)}</div>
+                <div style="color:var(--muted);font-size:11px;margin-top:2px;">${escHtml(t.target_region)} | ${escHtml(t.carrier)}</div>
+              </div>`).join("")
+          : '<div style="color:var(--muted);font-size:12px;">暂无审批工单</div>';
+
+        const traces = trRes.traces || [];
+        document.getElementById("trace-list").innerHTML = traces.length
+          ? traces.map(tr => `
+              <div class="trace-item">
+                <div style="display:flex;justify-content:space-between;">
+                  <span class="pill ${tr.status === 'completed' ? 'ok' : (tr.status === 'waiting_approval' ? 'warn' : 'err')}">${escHtml(tr.status)}</span>
+                  <span style="color:var(--muted);font-size:11px;">${tr.total_tokens} tok · ${(tr.total_latency_ms/1000).toFixed(1)}s</span>
+                </div>
+                <div style="margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${escHtml(tr.user_query)}">${escHtml(tr.user_query)}</div>
+                <div style="color:var(--muted);font-size:10.5px;margin-top:2px;">${escHtml((tr.route || []).join(" → "))}</div>
+              </div>`).join("")
+          : '<div style="color:var(--muted);font-size:12px;">暂无运行记录</div>';
+      } catch (e) {
+        console.error("Refresh failed", e);
+      }
+    }
+
+    async function addMemory() {
+      const inp = document.getElementById("mem-input");
+      const val = inp.value.trim();
+      if (!val) return;
+      await fetch("/api/memories", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: val, category: "preference" }),
+      });
+      inp.value = "";
+      refreshSidebar();
+    }
+
+    async function deleteMemory(id) {
+      await fetch(`/api/memories/${encodeURIComponent(id)}`, { method: "DELETE" });
+      refreshSidebar();
+    }
+
+    function runDemo(text) {
+      document.getElementById("query-input").value = text;
+      sendQuery();
+    }
+
+    function appendTimelineRow(container, badgeClass, badgeText, detail) {
+      const row = document.createElement("div");
+      row.className = "tl-row";
+      row.innerHTML = `<span class="pill ${badgeClass}">${escHtml(badgeText)}</span><span>${escHtml(detail)}</span>`;
+      container.appendChild(row);
+    }
+
+    function renderHitlCard(parentEl, interruptPayload) {
+      const d = interruptPayload.draft || {};
+      const card = document.createElement("div");
+      card.className = "hitl-box";
+      card.innerHTML = `
+        <h4>⏸ HITL 人工审批挂起（LangGraph Checkpointer 已保存断点）</h4>
+        <div class="hitl-grid">
+          <div>
+            <label>紧急程度</label>
+            <select class="f-sev">
+              <option value="P1" ${d.severity === "P1" ? "selected" : ""}>P1 一级应急</option>
+              <option value="P2" ${d.severity === "P2" ? "selected" : ""}>P2 二级排查</option>
+            </select>
+          </div>
+          <div>
+            <label>受影响大区</label>
+            <input class="f-region" value="${escHtml(d.target_region || "East China")}" />
+          </div>
+        </div>
+        <div class="hitl-grid">
+          <div>
+            <label>工单标题</label>
+            <input class="f-title" value="${escHtml(d.title || "")}" />
+          </div>
+          <div>
+            <label>涉及承运商</label>
+            <input class="f-carrier" value="${escHtml(d.carrier || "")}" />
+          </div>
+        </div>
+        <div style="margin-bottom:8px;">
+          <label>执行方案</label>
+          <textarea class="f-plan" rows="3">${escHtml(d.action_plan || "")}</textarea>
+        </div>
+        <div>
+          <label>审批备注（可选）</label>
+          <input class="f-note" placeholder="如：同意立即暂停 SwiftLine 华东易碎品派单" />
+        </div>
+        <div class="hitl-actions">
+          <button class="btn btn-approve">✓ 批准并提交工单（断点续跑）</button>
+          <button class="btn btn-reject">✕ 驳回操作</button>
+        </div>
+      `;
+      const approveBtn = card.querySelector(".btn-approve");
+      const rejectBtn = card.querySelector(".btn-reject");
+
+      async function submitDecision(decision) {
+        approveBtn.disabled = true;
+        rejectBtn.disabled = true;
+        const edited = {
+          severity: card.querySelector(".f-sev").value,
+          target_region: card.querySelector(".f-region").value,
+          title: card.querySelector(".f-title").value,
+          carrier: card.querySelector(".f-carrier").value,
+          action_plan: card.querySelector(".f-plan").value,
+          estimated_impact: d.estimated_impact || "",
+        };
+        const note = card.querySelector(".f-note").value;
+        await resumeHitl(interruptPayload.thread_id || currentThreadId, decision, edited, note, card);
+      }
+      approveBtn.onclick = () => submitDecision("approved");
+      rejectBtn.onclick = () => submitDecision("rejected");
+      parentEl.appendChild(card);
+    }
+
+    async function consumeSse(response, handlers) {
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let buf = "";
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const frames = buf.split("\n\n");
+        buf = frames.pop();
+        for (const frame of frames) {
+          let eventType = "message", dataLine = "";
+          for (const line of frame.split("\n")) {
+            if (line.startsWith("event:")) eventType = line.slice(6).trim();
+            else if (line.startsWith("data:")) dataLine += line.slice(5).trim();
+          }
+          if (!dataLine) continue;
+          try {
+            const payload = JSON.parse(dataLine);
+            if (handlers[eventType]) handlers[eventType](payload);
+          } catch (e) { console.warn("Bad SSE JSON:", dataLine); }
+        }
+      }
+    }
+
+    async function resumeHitl(threadId, decision, editedTicket, reviewerNote, cardEl) {
+      const res = await fetch("/api/chat/resume", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          thread_id: threadId,
+          decision,
+          edited_ticket: editedTicket,
+          reviewer_note: reviewerNote,
+        }),
+      });
+      await consumeSse(res, {
+        ticket_resolved(p) {
+          const tk = p.ticket || {};
+          cardEl.style.borderColor = decision === "approved" ? "var(--green)" : "var(--red)";
+          cardEl.innerHTML = decision === "approved"
+            ? `<div style="color:#86efac;font-weight:700;">✓ 已通过 HITL 审批并提交工单 ${escHtml(tk.ticket_id)}（${escHtml(tk.severity)}）</div><div style="font-size:12.5px;margin-top:4px;">${escHtml(tk.title)} — ${escHtml(tk.action_plan)}</div>`
+            : `<div style="color:#fca5a5;font-weight:700;">✕ 已驳回该运营写操作（${escHtml(tk.ticket_id)}）</div>`;
+          document.getElementById("kpi-status").textContent = "completed";
+          refreshSidebar();
+        },
+        error(p) {
+          cardEl.innerHTML += `<div style="color:var(--red);margin-top:6px;">Resume Error: ${escHtml(p.message)}</div>`;
+        },
+      });
+    }
+
+    async function sendQuery() {
+      if (isBusy) return;
+      const inp = document.getElementById("query-input");
+      const query = inp.value.trim();
+      if (!query) return;
+
+      isBusy = true;
+      document.getElementById("send-btn").disabled = true;
+      inp.value = "";
+
+      const log = document.getElementById("chat-log");
+      const userEl = document.createElement("div");
+      userEl.className = "msg msg-user";
+      userEl.textContent = query;
+      log.appendChild(userEl);
+
+      const agentEl = document.createElement("div");
+      agentEl.className = "msg msg-agent";
+      agentEl.innerHTML = `
+        <details class="timeline" open>
+          <summary>实时 Agent 执行链路（运行中...）</summary>
+          <div class="tl-rows" style="margin-top:6px;"></div>
+        </details>
+        <div class="md-body"></div>
+        <div class="chart-grid"></div>
+      `;
+      log.appendChild(agentEl);
+      log.scrollTop = log.scrollHeight;
+
+      const tlRows = agentEl.querySelector(".tl-rows");
+      const tlSummary = agentEl.querySelector("summary");
+      const mdBody = agentEl.querySelector(".md-body");
+      const chartGrid = agentEl.querySelector(".chart-grid");
+
+      try {
+        const res = await fetch("/api/chat/stream", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ query, thread_id: currentThreadId }),
+        });
+
+        await consumeSse(res, {
+          run_start(p) {
+            appendTimelineRow(tlRows, "node", "START", `thread=${p.thread_id} | transport=${p.transport}` + (p.has_rolling_summary ? " | rolling_summary=ON" : ""));
+            if (p.captured_memories && p.captured_memories.length) {
+              appendTimelineRow(tlRows, "ok", "MEMORY", "已自动写入长期记忆: " + p.captured_memories.map(m => m.content).join("; "));
+            }
+          },
+          node_start(p) {
+            appendTimelineRow(tlRows, "node", p.node, "进入节点...");
+            log.scrollTop = log.scrollHeight;
+          },
+          node_end(p) {
+            if (p.node === "planner") {
+              appendTimelineRow(tlRows, "ok", "PLAN", `intent=${p.intent} rag=${p.need_rag} sql=${p.need_sql} sandbox=${p.need_sandbox} ticket=${p.need_ticket} (${Math.round(p.latency_ms||0)}ms)`);
+            }
+          },
+          tool_call(p) {
+            const argStr = JSON.stringify(p.arguments || {});
+            appendTimelineRow(tlRows, "tool", p.tool, argStr.slice(0, 120));
+            log.scrollTop = log.scrollHeight;
+          },
+          tool_result(p) {
+            appendTimelineRow(tlRows, p.success ? "ok" : "err", p.success ? "OK" : "ERR", `${p.tool} (${Math.round(p.latency_ms||0)}ms)` + (p.error ? ` ${p.error}` : ""));
+          },
+          final_answer(p) {
+            mdBody.innerHTML = renderMarkdown(p.answer || "");
+            if (p.chart_urls && p.chart_urls.length) {
+              chartGrid.innerHTML = p.chart_urls.map(u => `<a href="${u}" target="_blank"><img src="${u}" alt="Generated Chart" /></a>`).join("");
+            }
+            log.scrollTop = log.scrollHeight;
+          },
+          hitl_interrupt(p) {
+            appendTimelineRow(tlRows, "warn", "INTERRUPT", "在 hitl_approval 节点挂起，等待人工审批...");
+            renderHitlCard(agentEl, p);
+            log.scrollTop = log.scrollHeight;
+          },
+          trace_summary(p) {
+            tlSummary.textContent = `执行链路完成 · ${(p.route || []).join(" → ")} · ${p.total_tokens} tokens · ${(p.total_latency_ms/1000).toFixed(1)}s`;
+            document.getElementById("kpi-tokens").textContent = p.total_tokens;
+            document.getElementById("kpi-latency").textContent = (p.total_latency_ms / 1000).toFixed(1);
+            document.getElementById("kpi-tools").textContent = p.tool_call_count;
+            document.getElementById("kpi-status").textContent = p.status;
+            document.getElementById("kpi-route").textContent = "Route: " + (p.route || []).join(" → ");
+          },
+          error(p) {
+            mdBody.innerHTML = `<p style="color:var(--red);">运行出错：${escHtml(p.message)}</p>`;
+          },
+        });
+      } catch (err) {
+        mdBody.innerHTML = `<p style="color:var(--red);">网络请求失败：${escHtml(err.message)}</p>`;
+      } finally {
+        isBusy = false;
+        document.getElementById("send-btn").disabled = false;
+        refreshSidebar();
+      }
+    }
+
+    document.getElementById("query-input").addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        sendQuery();
+      }
+    });
+
+    async function restoreThread() {
+      updateThreadBadge();
+      try {
+        const data = await fetch(`/api/threads/${encodeURIComponent(currentThreadId)}`).then(r => r.json());
+        if (data.turns && data.turns.length) {
+          const log = document.getElementById("chat-log");
+          log.innerHTML = "";
+          for (const t of data.turns) {
+            const el = document.createElement("div");
+            el.className = "msg " + (t.role === "user" ? "msg-user" : "msg-agent");
+            if (t.role === "user") el.textContent = t.content;
+            else el.innerHTML = `<div class="md-body">${renderMarkdown(t.content)}</div>`;
+            log.appendChild(el);
+          }
+          if (data.pending_interrupt) {
+            const box = document.createElement("div");
+            box.className = "msg msg-agent";
+            renderHitlCard(box, data.pending_interrupt);
+            log.appendChild(box);
+          }
+          log.scrollTop = log.scrollHeight;
+        }
+      } catch (e) { console.warn("Restore skipped", e); }
+    }
+
+    restoreThread();
+    refreshSidebar();
+  </script>
+</body>
+</html>

@@ -36,6 +36,8 @@ class Settings(BaseSettings):
 
     # Storage paths (relative to project root by default)
     db_path: Path = Path("data/bizpulse.db")
+    state_db_path: Path = Path("data/bizpulse_state.db")
+    checkpoint_db_path: Path = Path("data/bizpulse_checkpoints.db")
     knowledge_dir: Path = Path("data/knowledge")
     charts_dir: Path = Path("outputs/charts")
 

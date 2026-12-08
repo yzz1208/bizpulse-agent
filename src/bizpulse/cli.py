@@ -164,6 +164,18 @@ def main(argv: list[str] | None = None) -> int:
 
     subparsers.add_parser("mcp-serve", help="Run standalone BizPulse Analytics MCP Server over stdio")
 
+    serve_parser = subparsers.add_parser(
+        "serve",
+        help="Start FastAPI SSE backend + interactive Web Workbench UI",
+    )
+    serve_parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
+    serve_parser.add_argument("--port", type=int, default=8000, help="Bind port (default: 8000)")
+    serve_parser.add_argument(
+        "--use-mcp",
+        action="store_true",
+        help="Route backend agent tool calls through BizPulse MCP v2 stdio Server",
+    )
+
     ask_parser = subparsers.add_parser("ask", help="Run a single analytical query")
     ask_parser.add_argument("query", type=str, help="Question for the analytics agent")
     ask_parser.add_argument(
@@ -201,6 +213,24 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "mcp-serve":
         run_mcp_server_main()
+        return 0
+
+    if args.command == "serve":
+        import uvicorn
+
+        from bizpulse.api.app import create_app
+
+        console.print(
+            Panel(
+                f"Starting BizPulse Web Workbench at [bold green]http://{args.host}:{args.port}[/bold green]\n"
+                f"Transport: [cyan]{'mcp-stdio' if args.use_mcp else 'local'}[/cyan] | "
+                "HITL Checkpointer: [green]SQLite Enabled[/green]",
+                title="BizPulse Server",
+                border_style="cyan",
+            )
+        )
+        app = create_app(use_mcp=args.use_mcp)
+        uvicorn.run(app, host=args.host, port=args.port, log_level="info")
         return 0
 
     settings = get_settings()
