@@ -25,6 +25,7 @@ from bizpulse.graph.workflow import BizPulseMultiAgentGraph, MultiAgentRunResult
 from bizpulse.llm.client import LLMClient
 from bizpulse.mcp_server.client import MCPToolBridge
 from bizpulse.memory.store import BizPulseStateStore
+from bizpulse.observability.telemetry import ObservabilityHub, compute_trace_metrics
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -49,6 +50,12 @@ def create_app(
     settings = get_settings()
     resolved_charts = (charts_dir or settings.resolve_path(settings.charts_dir)).resolve()
     resolved_charts.mkdir(parents=True, exist_ok=True)
+    obs_hub = ObservabilityHub(
+        traces_dir=settings.resolve_path(settings.traces_dir),
+        langfuse_public_key=settings.langfuse_public_key,
+        langfuse_secret_key=settings.langfuse_secret_key,
+        langfuse_host=settings.langfuse_host,
+    )
 
     runtime: dict[str, Any] = {
         "graph": graph,
@@ -212,6 +219,13 @@ def create_app(
                     route_taken=result.route_taken,
                     chart_paths=result.chart_paths,
                     transport=result.transport,
+                )
+                obs_hub.record(
+                    thread_id=thread_id,
+                    trace=result.trace,
+                    route_taken=result.route_taken,
+                    transport=result.transport,
+                    chart_paths=result.chart_paths,
                 )
                 if result.trace.final_answer and not result.interrupted:
                     store.append_turn(thread_id, "assistant", result.trace.final_answer)
@@ -386,6 +400,15 @@ def create_app(
     def list_traces() -> dict[str, Any]:
         store = _get_store()
         return {"traces": store.list_traces(limit=30)}
+
+    @app.get("/api/metrics")
+    def get_observability_metrics() -> dict[str, Any]:
+        store = _get_store()
+        traces = store.list_traces(limit=200)
+        return {
+            "metrics": compute_trace_metrics(traces),
+            "langfuse_enabled": obs_hub.langfuse_enabled,
+        }
 
     @app.get("/api/charts/{filename}")
     def serve_chart(filename: str) -> FileResponse:

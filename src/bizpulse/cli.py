@@ -176,6 +176,38 @@ def main(argv: list[str] | None = None) -> int:
         help="Route backend agent tool calls through BizPulse MCP v2 stdio Server",
     )
 
+    eval_parser = subparsers.add_parser(
+        "eval",
+        help="Run offline Evaluation Pipeline (Guardrails, Hybrid RAG ablation & E2E benchmark)",
+    )
+    eval_parser.add_argument(
+        "--suite",
+        choices=["all", "deterministic", "guardrail", "rag", "e2e"],
+        default="deterministic",
+        help="Evaluation suite to run (default: deterministic)",
+    )
+    eval_parser.add_argument(
+        "--engines",
+        default="native,graph",
+        help="Comma-separated engines for e2e suite (native,graph)",
+    )
+    eval_parser.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="Optional cap on number of E2E cases",
+    )
+    eval_parser.add_argument(
+        "--out",
+        default="docs/EVAL_REPORT.md",
+        help="Output Markdown report path (default: docs/EVAL_REPORT.md)",
+    )
+    eval_parser.add_argument(
+        "--json-out",
+        default="outputs/eval_report.json",
+        help="Output raw JSON report path (default: outputs/eval_report.json)",
+    )
+
     ask_parser = subparsers.add_parser("ask", help="Run a single analytical query")
     ask_parser.add_argument("query", type=str, help="Question for the analytics agent")
     ask_parser.add_argument(
@@ -231,6 +263,45 @@ def main(argv: list[str] | None = None) -> int:
         )
         app = create_app(use_mcp=args.use_mcp)
         uvicorn.run(app, host=args.host, port=args.port, log_level="info")
+        return 0
+
+    if args.command == "eval":
+        import json as _json
+        from pathlib import Path
+
+        from bizpulse.eval.runner import EvalRunner, render_markdown_report
+
+        runner = EvalRunner()
+        engine_list = [e.strip() for e in args.engines.split(",") if e.strip()]
+        console.print(
+            Panel(
+                f"Running BizPulse Eval Pipeline\nSuite: [cyan]{args.suite}[/cyan] | "
+                f"Engines: [magenta]{engine_list}[/magenta]",
+                title="Evaluation Benchmark",
+                border_style="blue",
+            )
+        )
+        report = runner.run(
+            suite=args.suite,
+            engines=engine_list,
+            limit=args.limit,
+            on_progress=lambda msg: console.print(msg),
+        )
+        md_text = render_markdown_report(report)
+
+        out_md = Path(args.out)
+        out_md.parent.mkdir(parents=True, exist_ok=True)
+        out_md.write_text(md_text, encoding="utf-8")
+
+        out_json = Path(args.json_out)
+        out_json.parent.mkdir(parents=True, exist_ok=True)
+        out_json.write_text(
+            _json.dumps(report.to_dict(), ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        console.print(Panel(Markdown(md_text), title="Evaluation Summary", border_style="green"))
+        console.print(f"[green]Saved Markdown report:[/green] {out_md.resolve()}")
+        console.print(f"[green]Saved JSON report:[/green] {out_json.resolve()}")
         return 0
 
     settings = get_settings()

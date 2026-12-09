@@ -40,6 +40,12 @@ class Settings(BaseSettings):
     checkpoint_db_path: Path = Path("data/bizpulse_checkpoints.db")
     knowledge_dir: Path = Path("data/knowledge")
     charts_dir: Path = Path("outputs/charts")
+    traces_dir: Path = Path("traces")
+
+    # Optional Langfuse observability credentials (disabled cleanly when blank)
+    langfuse_public_key: str = ""
+    langfuse_secret_key: str = ""
+    langfuse_host: str = "https://cloud.langfuse.com"
 
     @property
     def project_root(self) -> Path:
